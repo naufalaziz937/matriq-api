@@ -1,5 +1,6 @@
 const { StudyPlan, Material } = require('../models');
 const service = require('../services/userStudyPlan.service');
+const { matchingMaterialIds } = require('../services/materialRelations.service');
 
 const send = (res, data, status = 200) => res.status(status).json({ success: true, data });
 const fail = (res, error) => { if (!error.status) console.error('USER STUDY PLAN:', error); return res.status(error.status || 500).json({ success: false, message: error.status ? error.message : 'Gagal memproses Study Plan.' }); };
@@ -10,7 +11,7 @@ async function list(req, res) { try { return send(res, await service.listPlans(r
 async function day(req, res) { try { return send(res, await service.listPlans(req.user.user_id, req.query.date, req.query.date)); } catch (error) { return fail(res, error); } }
 async function week(req, res) { try { return send(res, await service.weekSummary(req.user.user_id, req.query.week_start)); } catch (error) { return fail(res, error); } }
 async function recommendations(req, res) { try { return send(res, await service.recommendations(req.user.user_id)); } catch (error) { return fail(res, error); } }
-async function materials(req, res) { try { const where = { status: 'active' }; if (req.query.subtest) { const code = String(req.query.subtest).toUpperCase(); if (!['PU','PPU','PBM','PK','LBI','LBE','PM'].includes(code)) throw service.error('Subtes tidak valid.'); where.subtest = code; } return send(res, await Material.findAll({ where, attributes: ['id','title','subtest'], order: [['title','ASC']], limit: 200 })); } catch (error) { return fail(res, error); } }
+async function materials(req, res) { try { const where = { status: 'active' }; if (req.query.subtest) { const code = String(req.query.subtest).toUpperCase(); if (!['PU','PPU','PBM','PK','LBI','LBE','PM'].includes(code)) throw service.error('Subtes tidak valid.'); where.id = await matchingMaterialIds(code, null); } return send(res, await Material.findAll({ where, attributes: ['id','title','subtest'], order: [['title','ASC']], limit: 200 })); } catch (error) { return fail(res, error); } }
 async function generate(req, res) { try { return send(res, await service.generatePreview(req.user.user_id, req.body)); } catch (error) { return fail(res, error); } }
 async function saveGenerated(req, res) { try { return send(res, await service.savePreview(req.user.user_id, req.body?.plans), 201); } catch (error) { return fail(res, error); } }
 async function create(req, res) { try { const data = await service.createPlans(req.body, req.user.user_id); await require('../services/achievement.service').evaluateAfterEvent(req.user.user_id); return send(res, data, 201); } catch (error) { return fail(res, error); } }

@@ -6,9 +6,23 @@ const XLSX = require('xlsx');
 const app = require('../src/app');
 const controller = require('../src/controllers/adminQuestion.controller');
 const { Question, Material } = require('../src/models');
+const { ContentCategory } = require('../src/models');
+const materialRelations = require('../src/services/materialRelations.service');
+const userMaterials = require('../src/services/userMaterials.service');
 const { sequelize } = require('../src/config/database');
 const settings = require('../src/services/settings.service');
 const notifications = require('../src/services/notification.service');
+const originalQuery = sequelize.query.bind(sequelize);
+test.beforeEach(() => {
+  sequelize.query = async (sql, options) => {
+    if (String(sql).startsWith('SELECT id,subtest,name FROM content_categories')) {
+      return [{ id: 401, subtest: options.replacements.subtest, name: options.replacements.name }];
+    }
+    if (String(sql).startsWith('SELECT DISTINCT ms.material_id AS id FROM material_subtests')) return [{ id: 7 }];
+    return originalQuery(sql, options);
+  };
+});
+test.afterEach(() => { sequelize.query = originalQuery; });
 
 function response() {
   return {
@@ -48,7 +62,7 @@ test('create menyimpan soal valid dan ID pembuat dari token', async () => {
   let saved;
   Question.create = async (value) => { saved = value; return { id: 7 }; };
   Question.findByPk = async () => ({ id: 7, ...saved });
-  Material.findByPk = async () => ({ id: 7, subtest: 'PK', status: 'active' });
+  Material.findByPk = async () => ({ id: 7, subtest: 'PK', category_id: 401, status: 'active' });
   try {
     const res = response();
     await controller.createQuestion({ body: payload, user: { user_id: 42 } }, res);
@@ -88,6 +102,20 @@ test('API menolak tanpa token dan role non-admin', async () => {
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }
+});
+
+test('bulk delete wajib admin dan membutuhkan cakupan eksplisit', async () => {
+  const server = app.listen(0);
+  try {
+    const base = `http://127.0.0.1:${server.address().port}/api/admin/questions/bulk`;
+    const studentToken = jwt.sign({ user_id: 3, role: 2 }, process.env.JWT_SECRET);
+    const adminToken = jwt.sign({ user_id: 1, role: 1 }, process.env.JWT_SECRET);
+    const request = (token, body) => fetch(base, { method: 'DELETE', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    assert.equal((await request(studentToken, { selection: 'ids', ids: [1] })).status, 403);
+    assert.equal((await request(adminToken, { selection: 'ids', ids: [] })).status, 400);
+    assert.equal((await request(adminToken, { selection: 'filter', filters: {} })).status, 400);
+    assert.equal((await request(adminToken, { selection: 'all' })).status, 400);
+  } finally { await new Promise(resolve => server.close(resolve)); }
 });
 
 test('preview import menampilkan baris valid dan error tanpa menyimpan', async () => {
@@ -152,4 +180,42 @@ test('import Tutor memakai author token dan status workflow moderasi', async () 
     settings.getSettingValue = originalSetting;
     notifications.adminsAfterEvent = originalNotification;
   }
+});
+
+test('relasi materi menerima satu, dua, dan semua subtes tanpa menduplikasi pilihan', async () => {
+  const originalFindAll = ContentCategory.findAll;
+  ContentCategory.findAll = async ({ where }) => where.id[Object.getOwnPropertySymbols(where.id)[0]].map((id) => ({ id, subtest: id < 20 ? 'PK' : 'PM', name: `Kategori ${id}` }));
+  try {
+    const one = await materialRelations.validateRelations(['PM'], [21, 21]);
+    assert.deepEqual(one.value.subtests, ['PM']);
+    assert.deepEqual(one.value.categoryIds, [21]);
+    const two = await materialRelations.validateRelations(['PK', 'PM'], [12, 21]);
+    assert.equal(two.value.categories.length, 2);
+    const all = await materialRelations.validateRelations(['PU','PPU','PBM','PK','LBI','LBE','PM'], [21]);
+    assert.equal(all.value.subtests.length, 7);
+  } finally { ContentCategory.findAll = originalFindAll; }
+});
+
+test('relasi materi menolak kategori dari subtes yang tidak dipilih', async () => {
+  const originalFindAll = ContentCategory.findAll;
+  ContentCategory.findAll = async () => [{ id: 21, subtest: 'PM', name: 'Aljabar' }];
+  try {
+    const result = await materialRelations.validateRelations(['PK'], [21]);
+    assert.match(result.error, /berasal dari subtes/);
+  } finally { ContentCategory.findAll = originalFindAll; }
+});
+
+test('progress materi satu, multi, dan semua subtes memakai numerator dan denominator yang sama', () => {
+  const codes = ['PU','PPU','PBM','PK','LBI','LBE','PM'];
+  const items = [
+    { status: 'completed', subtests: [{ code: 'PU' }] },
+    { status: 'completed', subtests: [{ code: 'PK' }, { code: 'PM' }] },
+    { status: 'completed', subtests: codes.map(code => ({ code })) },
+    { status: 'not_started', subtests: [{ code: 'PK' }, { code: 'PM' }] },
+  ];
+  const rows = userMaterials.subtestProgress(items);
+  assert.deepEqual(rows.find(row => row.code === 'PU'), { code: 'PU', name: 'Penalaran Umum', total_materials: 2, completed: 2, progress: 100 });
+  assert.deepEqual(rows.find(row => row.code === 'PK'), { code: 'PK', name: 'Pengetahuan Kuantitatif', total_materials: 3, completed: 2, progress: 66.7 });
+  assert.deepEqual(rows.find(row => row.code === 'PM'), { code: 'PM', name: 'Penalaran Matematika', total_materials: 3, completed: 2, progress: 66.7 });
+  assert.equal(rows.every(row => row.progress <= 100), true);
 });

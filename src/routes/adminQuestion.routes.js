@@ -10,6 +10,7 @@ router.get('/summary', controller.getSummary);
 router.get('/template', controller.downloadTemplate);
 router.post('/import/validate', excelUpload, controller.validateImport);
 router.post('/import', excelUpload, controller.importQuestions);
+router.delete('/bulk', controller.bulkDeleteQuestions);
 router.get('/', controller.getQuestions);
 router.get('/:id', controller.getQuestionById);
 router.post('/', controller.createQuestion);

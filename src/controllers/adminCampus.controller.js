@@ -1,6 +1,6 @@
 const { Op, fn, col } = require('sequelize');
 const { sequelize } = require('../config/database');
-const { KampusPtn, Prodi, Provinsi } = require('../models');
+const { KampusPtn, Prodi, Provinsi, KotaKab } = require('../models');
 
 const invalid = (message) => ({ success: false, message });
 function campusId(value) {
@@ -32,6 +32,12 @@ function campusFields(input) {
   if (!/^\d{2}$/.test(provinsi_kode)) return { error: 'Kode provinsi harus 2 digit' };
   if (aktif === null) return { error: 'Status kampus tidak valid' };
   return { value: { nama, singkatan, jenis, kota, provinsi_kode, aktif } };
+}
+async function canonicalCity(provinceCode, cityName) {
+  const rows = await KotaKab.findAll({ where: { provinsi_kode: provinceCode }, attributes: ['jenis', 'nama'], raw: true });
+  const sought = String(cityName).trim().toLocaleLowerCase('id-ID');
+  const city = rows.find((item) => item.nama.toLocaleLowerCase('id-ID') === sought || `${item.jenis} ${item.nama}`.toLocaleLowerCase('id-ID') === sought);
+  return city ? `${city.jenis} ${city.nama}` : null;
 }
 function programFields(input) {
   const kode_snbt = String(input.kode_snbt ?? '').trim().toUpperCase();
@@ -98,6 +104,11 @@ async function createCampus(req, res) {
   let transaction;
   try {
     if (!await Provinsi.findByPk(fields.value.provinsi_kode)) return res.status(400).json(invalid('Provinsi tidak ditemukan'));
+    if (Object.hasOwn(req.body ?? {}, 'kota') || Object.hasOwn(req.body ?? {}, 'provinsi_kode')) {
+      const city = await canonicalCity(fields.value.provinsi_kode, fields.value.kota);
+      if (!city) return res.status(400).json(invalid('Kota/kabupaten tidak sesuai dengan provinsi yang dipilih'));
+      fields.value.kota = city;
+    }
     transaction = await sequelize.transaction();
     await sequelize.query('SELECT pg_advisory_xact_lock(64172)', { transaction });
     const maxId = await KampusPtn.max('id', { transaction });
@@ -121,6 +132,11 @@ async function updateCampus(req, res) {
     const fields = campusFields({ ...campus.toJSON(), ...(req.body ?? {}) });
     if (fields.error) return res.status(400).json(invalid(fields.error));
     if (!await Provinsi.findByPk(fields.value.provinsi_kode)) return res.status(400).json(invalid('Provinsi tidak ditemukan'));
+    if (Object.hasOwn(req.body ?? {}, 'kota') || Object.hasOwn(req.body ?? {}, 'provinsi_kode')) {
+      const city = await canonicalCity(fields.value.provinsi_kode, fields.value.kota);
+      if (!city) return res.status(400).json(invalid('Kota/kabupaten tidak sesuai dengan provinsi yang dipilih'));
+      fields.value.kota = city;
+    }
     await campus.update(fields.value);
     return res.json({ success: true, message: 'Kampus berhasil diperbarui', data: campus });
   } catch (error) { return fail(res, error, 'UPDATE CAMPUS ERROR:'); }

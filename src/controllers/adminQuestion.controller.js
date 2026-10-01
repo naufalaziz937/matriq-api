@@ -3,6 +3,8 @@ const XLSX = require('xlsx');
 const { Question, User, Material } = require('../models');
 const { sequelize } = require('../config/database');
 const notifications = require('../services/notification.service');
+const { findCategory } = require('../services/contentCategory.service');
+const { matchingMaterialIds } = require('../services/materialRelations.service');
 
 const SUBTEST_ITEMS = require('../config/subtests');
 const SUBTESTS = new Set(SUBTEST_ITEMS.map(item => item.code));
@@ -16,6 +18,31 @@ function invalid(message) { return { success: false, message }; }
 function positiveId(value) {
   const id = Number(value);
   return Number.isSafeInteger(id) && id > 0 ? id : null;
+}
+function normalizeIds(values) {
+  if (!Array.isArray(values) || !values.length || values.length > 500) return null;
+  const ids = [...new Set(values.map(positiveId))];
+  return ids.length === values.length && ids.every(Boolean) ? ids : null;
+}
+function questionFilterWhere(filters = {}) {
+  const search = String(filters.search ?? '').trim().slice(0, 200);
+  const subtest = String(filters.subtest ?? '').trim().toUpperCase();
+  const difficulty = String(filters.difficulty ?? '').trim().toLowerCase();
+  const status = String(filters.status ?? '').trim().toLowerCase();
+  const category = String(filters.category ?? '').trim();
+  if (subtest && !SUBTESTS.has(subtest)) return { error: 'Filter subtes tidak valid' };
+  if (difficulty && !DIFFICULTIES.has(difficulty) && !['1','2','3','4'].includes(difficulty)) return { error: 'Filter kesulitan tidak valid' };
+  if (status && !STATUSES.has(status)) return { error: 'Filter status tidak valid' };
+  const where = {};
+  if (subtest) where.subtest = subtest;
+  if (difficulty) { if (['1','2','3','4'].includes(difficulty)) where.difficulty_level = Number(difficulty); else where.difficulty = difficulty; }
+  if (status) where.status = status;
+  if (category) where.category = category;
+  if (search) {
+    const matchingSubtests = Object.entries(SUBTEST_LABELS).filter(([code, label]) => code.toLowerCase().includes(search.toLowerCase()) || label.toLowerCase().includes(search.toLowerCase())).map(([code]) => code);
+    where[Op.or] = [{ question: { [Op.iLike]: `%${search}%` } }, { category: { [Op.iLike]: `%${search}%` } }, ...(matchingSubtests.length ? [{ subtest: { [Op.in]: matchingSubtests } }] : [])];
+  }
+  return { where, hasFilters: Boolean(search || subtest || difficulty || status || category) };
 }
 function validateQuestion(input) {
   const question = String(input.question ?? '').trim();
@@ -50,9 +77,14 @@ function validateQuestion(input) {
   return { value: { question, question_type: 'multiple_choice', subtest, category, difficulty: difficultyLevel === 1 ? 'easy' : difficultyLevel === 2 ? 'medium' : 'hard', difficulty_level: difficultyLevel, material_id: materialId, options: normalizedOptions, correct_answer: correctAnswer, explanation, status } };
 }
 async function materialError(value) {
+  const category = await findCategory(value.subtest, value.category);
+  if (!category) return 'Kategori tidak tersedia untuk subtes yang dipilih.';
+  value.category = category.name;
+  value.category_id = category.id;
   if (!value.material_id) return value.status === 'active' ? 'Soal aktif wajib memiliki materi.' : null;
   const material = await Material.findByPk(value.material_id);
-  if (!material || material.subtest !== value.subtest || (value.status === 'active' && material.status !== 'active')) return 'Materi tidak tersedia untuk subtes atau status soal ini.';
+  const matchingIds = await matchingMaterialIds(value.subtest, category.id);
+  if (!material || !matchingIds.includes(Number(material.id)) || (value.status === 'active' && material.status !== 'active')) return 'Materi tidak tersedia untuk kategori, subtes, atau status soal ini.';
   return null;
 }
 
@@ -70,30 +102,10 @@ async function getQuestions(req, res) {
   try {
     const page = Math.max(1, Number.parseInt(req.query.page, 10) || 1);
     const limit = Math.min(100, Math.max(1, Number.parseInt(req.query.limit, 10) || 10));
-    const search = String(req.query.search ?? '').trim().slice(0, 200);
+    const filter = questionFilterWhere(req.query);
+    if (filter.error) return res.status(400).json(invalid(filter.error));
+    const where = filter.where;
     const subtest = String(req.query.subtest ?? '').toUpperCase();
-    const difficulty = String(req.query.difficulty ?? '').toLowerCase();
-    const status = String(req.query.status ?? '').toLowerCase();
-    const category = String(req.query.category ?? '').trim();
-    if (subtest && !SUBTESTS.has(subtest)) return res.status(400).json(invalid('Filter subtes tidak valid'));
-    if (difficulty && !DIFFICULTIES.has(difficulty) && !['1','2','3','4'].includes(difficulty)) return res.status(400).json(invalid('Filter kesulitan tidak valid'));
-    if (status && !STATUSES.has(status)) return res.status(400).json(invalid('Filter status tidak valid'));
-
-    const where = {};
-    if (subtest) where.subtest = subtest;
-    if (difficulty) { if (['1','2','3','4'].includes(difficulty)) where.difficulty_level = Number(difficulty); else where.difficulty = difficulty; }
-    if (status) where.status = status;
-    if (category) where.category = category;
-    if (search) {
-      const matchingSubtests = Object.entries(SUBTEST_LABELS)
-        .filter(([code, label]) => code.toLowerCase().includes(search.toLowerCase()) || label.toLowerCase().includes(search.toLowerCase()))
-        .map(([code]) => code);
-      where[Op.or] = [
-        { question: { [Op.iLike]: `%${search}%` } },
-        { category: { [Op.iLike]: `%${search}%` } },
-        ...(matchingSubtests.length ? [{ subtest: { [Op.in]: matchingSubtests } }] : []),
-      ];
-    }
     const [{ count, rows }, categoryList] = await Promise.all([
       Question.findAndCountAll({ where, include: creator, order: [['created_at', 'DESC'], ['id', 'DESC']], limit, offset: (page - 1) * limit }),
       categories(),
@@ -176,12 +188,45 @@ async function deleteQuestion(req, res) {
   const id = positiveId(req.params.id);
   if (!id) return res.status(400).json(invalid('ID soal tidak valid'));
   try {
+    const blocked = await sequelize.query('SELECT COUNT(*)::int AS count FROM practice_answers WHERE question_id=:id', { replacements: { id }, type: require('sequelize').QueryTypes.SELECT });
+    if (Number(blocked[0]?.count)) return res.status(409).json(invalid(`Soal tidak dapat dihapus karena memiliki ${blocked[0].count} catatan latihan.`));
     const deleted = await Question.destroy({ where: { id } });
     if (!deleted) return res.status(404).json(invalid('Soal tidak ditemukan'));
     return res.json({ success: true, message: 'Soal berhasil dihapus' });
   } catch (error) {
     console.error('DELETE QUESTION ERROR:', error);
     return res.status(500).json(invalid('Gagal menghapus soal'));
+  }
+}
+
+async function bulkDeleteQuestions(req, res) {
+  const selection = String(req.body?.selection || '');
+  let where;
+  if (selection === 'ids') {
+    const ids = normalizeIds(req.body?.ids);
+    if (!ids) return res.status(400).json(invalid('Pilih minimal satu dan maksimal 500 ID soal yang valid.'));
+    where = { id: { [Op.in]: ids } };
+  } else if (selection === 'filter') {
+    const filter = questionFilterWhere(req.body?.filters);
+    if (filter.error) return res.status(400).json(invalid(filter.error));
+    if (!filter.hasFilters) return res.status(400).json(invalid('Bulk delete berdasarkan filter memerlukan minimal satu filter aktif.'));
+    where = filter.where;
+  } else if (selection === 'all') {
+    if (req.body?.confirmation !== 'HAPUS') return res.status(400).json(invalid('Konfirmasi HAPUS diperlukan untuk menghapus seluruh Bank Soal.'));
+    where = {};
+  } else return res.status(400).json(invalid('Cakupan bulk delete tidak valid.'));
+
+  try {
+    const candidates = await Question.findAll({ where, attributes: ['id'], raw: true });
+    const ids = candidates.map(item => Number(item.id));
+    if (!ids.length) return res.status(404).json(invalid('Tidak ada soal yang sesuai dengan cakupan pilihan.'));
+    const [dependency] = await sequelize.query('SELECT COUNT(*)::int AS records, COUNT(DISTINCT question_id)::int AS questions FROM practice_answers WHERE question_id IN (:ids)', { replacements: { ids }, type: require('sequelize').QueryTypes.SELECT });
+    if (Number(dependency.questions)) return res.status(409).json({ success: false, message: `${dependency.questions} soal tidak dapat dihapus karena memiliki riwayat latihan.`, data: { blocked_questions: Number(dependency.questions), history_records: Number(dependency.records) } });
+    const deleted = await sequelize.transaction(transaction => Question.destroy({ where: { id: { [Op.in]: ids } }, transaction }));
+    return res.json({ success: true, message: `${deleted} soal berhasil dihapus.`, data: { deleted } });
+  } catch (error) {
+    console.error('BULK DELETE QUESTIONS ERROR:', error);
+    return res.status(500).json(invalid('Gagal menghapus soal.'));
   }
 }
 
@@ -198,17 +243,26 @@ const TEMPLATE_COLUMNS = [
   { col: 'option_e',      header: 'option_e',       example: 'A sama dengan C',               note: 'Pilihan jawaban E' },
   { col: 'correct_answer',header: 'correct_answer', example: 'A',                             note: 'Jawaban benar: A, B, C, D, atau E' },
   { col: 'explanation',   header: 'explanation',    example: 'Karena A > B > C, maka A > C', note: 'Pembahasan jawaban (maks 10000 karakter)' },
-  { col: 'material_id',   header: 'material_id',    example: '',                              note: '(Opsional) ID materi aktif. Kosongkan jika tidak ada.' },
+  { col: 'material_code', header: 'material_code',  example: 'MAT-PU-FUND-001',                note: 'Kode materi stabil dari sheet Referensi (wajib untuk soal aktif)' },
   { col: 'status',        header: 'status',         example: 'draft',                         note: 'draft atau active (default: draft)' },
 ];
 
-function downloadTemplate(req, res) {
+async function downloadTemplate(req, res) {
   try {
     const wb = XLSX.utils.book_new();
 
+    const materialRows = await sequelize.query(`SELECT DISTINCT m.code,m.title,c.subtest,c.name AS category
+      FROM materials m
+      JOIN material_categories mc ON mc.material_id=m.id
+      JOIN content_categories c ON c.id=mc.category_id
+      WHERE m.status='active'
+      ORDER BY c.subtest,m.title,m.code`, { type: require('sequelize').QueryTypes.SELECT });
+    const exampleMaterial = materialRows[0] || null;
+
     // Sheet 1: Template soal
     const headerRow = TEMPLATE_COLUMNS.map((c) => c.header);
-    const ws = XLSX.utils.aoa_to_sheet([headerRow]);
+    const exampleRow = [exampleMaterial?.subtest || 'PU', exampleMaterial?.category || 'Penalaran Deduktif', 1, 'Semua A adalah B. X adalah A. Kesimpulan yang tepat adalah ....', 'X adalah B', 'X bukan B', 'Semua B adalah X', 'Tidak dapat disimpulkan', 'A dan B salah', 'A', 'Karena X termasuk A dan semua A termasuk B, maka X termasuk B.', exampleMaterial?.code || '', exampleMaterial ? 'active' : 'draft'];
+    const ws = XLSX.utils.aoa_to_sheet([headerRow, exampleRow]);
 
     // Lebar kolom otomatis
     ws['!cols'] = TEMPLATE_COLUMNS.map((c) =>
@@ -218,19 +272,22 @@ function downloadTemplate(req, res) {
     XLSX.utils.book_append_sheet(wb, ws, 'Soal');
 
     // Sheet 2: Referensi
-    const refWs = XLSX.utils.aoa_to_sheet([
+    const referenceRows = [
       ['Referensi Nilai Valid'],
       [],
-      ['Field', 'Nilai Valid'],
-      ['subtest', 'PU, PPU, PBM, PK, LBI, LBE, PM'],
-      ['difficulty_level', '1 = Fundamental, 2 = Intermediate, 3 = Advanced, 4 = Mastery'],
-      ['correct_answer', 'A, B, C, D, atau E'],
-      ['status', 'draft, active'],
+      ['SUBTEST', 'NAMA'],
+      ...SUBTEST_ITEMS.map(item => [item.code, item.name]),
       [],
-      ['Contoh:', 'PU | Penalaran Deduktif | 2 | Jika A > B dan B > C, maka? | ... | A | Karena A > B > C | (kosong) | draft'],
-      ['Catatan:', 'Baris 1 = nama kolom (JANGAN DIUBAH). Isi soal mulai baris 2. Status Tutor ditentukan otomatis oleh workflow moderasi.'],
-    ]);
-    refWs['!cols'] = [{ wch: 20 }, { wch: 60 }];
+      ['DIFFICULTY', 'NAMA'], [1, 'Fundamental'], [2, 'Intermediate'], [3, 'Advanced'], [4, 'Mastery'],
+      [],
+      ['MATERIAL_CODE', 'MATERI', 'SUBTEST', 'KATEGORI'],
+      ...materialRows.map(row => [row.code, row.title, row.subtest, row.category]),
+      [],
+      ['Nilai lain', 'correct_answer: A, B, C, D, E · status: draft, active'],
+      ['Petunjuk', 'Sheet Soal berisi tepat satu contoh. Ganti atau hapus contoh sebelum mengisi data. Gunakan material_code dari daftar di atas; ID database tidak diperlukan.'],
+    ];
+    const refWs = XLSX.utils.aoa_to_sheet(referenceRows);
+    refWs['!cols'] = [{ wch: 24 }, { wch: 48 }, { wch: 12 }, { wch: 32 }];
     XLSX.utils.book_append_sheet(wb, refWs, 'Referensi');
 
     const buf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
@@ -246,7 +303,7 @@ function downloadTemplate(req, res) {
 
 const REQUIRED_IMPORT_HEADERS = TEMPLATE_COLUMNS
   .map((column) => column.header)
-  .filter((header) => header !== 'material_id' && header !== 'status');
+  .filter((header) => header !== 'status');
 
 function readImportRows(file) {
   if (!file) return { error: 'File Excel tidak ditemukan' };
@@ -262,7 +319,8 @@ function readImportRows(file) {
   const matrix = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '', blankrows: false });
   if (!matrix.length) return { error: 'File Excel kosong atau tidak memiliki header' };
   const headers = matrix[0].map((value) => String(value).trim().toLowerCase());
-  const missing = REQUIRED_IMPORT_HEADERS.filter((header) => !headers.includes(header));
+  const legacyMaterialHeader = headers.includes('material_id') && !headers.includes('material_code');
+  const missing = REQUIRED_IMPORT_HEADERS.filter((header) => header === 'material_code' ? (!headers.includes(header) && !legacyMaterialHeader) : !headers.includes(header));
   if (missing.length) return { error: `Header Excel tidak lengkap: ${missing.join(', ')}` };
   const rows = XLSX.utils.sheet_to_json(sheet, { defval: '', raw: false });
   const normalizedRows = rows.map((row, index) => {
@@ -296,6 +354,23 @@ async function prepareImport(req) {
     const rowNum = item.row;
     const rawStatus = String(row.status ?? '').trim().toLowerCase();
     const difficultyLevel = Number(row['difficulty_level'] ?? row['difficulty level']);
+    const materialCode = String(row.material_code ?? '').trim().toUpperCase();
+    let materialId = null;
+    if (materialCode) {
+      const matches = await Material.findAll({ where: sequelize.where(sequelize.fn('UPPER', sequelize.col('code')), materialCode), attributes: ['id', 'code'], limit: 2 });
+      if (!matches.length) {
+        errors.push({ row: rowNum, error: `Materi dengan kode '${materialCode}' tidak ditemukan.`, data: { ...row } });
+        continue;
+      }
+      if (matches.length > 1) {
+        errors.push({ row: rowNum, error: `Kode materi '${materialCode}' tidak unik. Hubungi administrator.`, data: { ...row } });
+        continue;
+      }
+      materialId = Number(matches[0].id);
+    } else if (row.material_id != null && row.material_id !== '') {
+      // Temporary compatibility for legacy workbooks. New templates never expose database IDs.
+      materialId = Number(row.material_id);
+    }
     const payload = {
       subtest: String(row.subtest ?? '').trim().toUpperCase(),
       category: String(row['category'] ?? '').trim(),
@@ -311,7 +386,7 @@ async function prepareImport(req) {
       ],
       correct_answer: String(row['correct_answer'] ?? row['correct answer'] ?? '').trim().toUpperCase(),
       explanation: String(row['explanation'] ?? '').trim(),
-      material_id: row['material_id'] != null && row['material_id'] !== '' ? Number(row['material_id']) : null,
+      material_id: materialId,
       status: isTutor ? defaultStatus : (rawStatus || defaultStatus),
     };
     const validation = validateQuestion(payload);
@@ -378,4 +453,4 @@ async function importQuestions(req, res) {
   }
 }
 
-module.exports = { getQuestions, getSummary, getQuestionById, createQuestion, updateQuestion, deleteQuestion, validateQuestion, materialError, downloadTemplate, validateImport, importQuestions };
+module.exports = { getQuestions, getSummary, getQuestionById, createQuestion, updateQuestion, deleteQuestion, bulkDeleteQuestions, validateQuestion, materialError, downloadTemplate, validateImport, importQuestions };

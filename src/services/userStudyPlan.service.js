@@ -30,7 +30,8 @@ async function validatePlan(input, userId, { source = 'manual' } = {}) {
   if (materialId != null && (!Number.isInteger(materialId) || materialId < 1)) throw error('Materi tidak valid.');
   if (materialId != null) {
     const material = await Material.findOne({ where: { id: materialId, status: 'active' } });
-    if (!material || (subtest && material.subtest !== subtest)) throw error('Materi aktif tidak ditemukan untuk subtes tersebut.');
+    const [relation] = material && subtest ? await sequelize.query('SELECT 1 FROM material_subtests WHERE material_id=:materialId AND subtest=:subtest', { replacements: { materialId, subtest }, type: QueryTypes.SELECT }) : [material];
+    if (!material || (subtest && !relation)) throw error('Materi aktif tidak ditemukan untuk subtes tersebut.');
   }
   const questions = input.target_questions == null || input.target_questions === '' ? null : Number(input.target_questions);
   if (questions != null && (!Number.isInteger(questions) || questions < 1 || questions > 10000)) throw error('Target soal harus 1–10000.');

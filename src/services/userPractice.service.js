@@ -32,7 +32,7 @@ async function overview(userId) {
 
 async function materials(userId, code) {
   if (!SUBTESTS.some(item => item.code === code)) throw error('Subtes tidak valid.');
-  const rows = await sequelize.query(`SELECT m.id,m.title,m.description,m.subtest::text AS subtest,COALESCE(q.available,0)::int AS available_questions,COALESCE(p.correct,0)::int AS correct,COALESCE(p.attempted,0)::int AS attempted,COALESCE(p.sessions,0)::int AS total_sessions,COALESCE(p.highest_level,0)::int AS highest_completed_level FROM materials m LEFT JOIN LATERAL (SELECT COUNT(*) AS available FROM questions WHERE material_id=m.id AND status='active' AND question_type='multiple_choice') q ON true LEFT JOIN LATERAL (SELECT SUM(correct_count) AS correct,SUM(correct_count+wrong_count) AS attempted,COUNT(*) AS sessions,MAX(difficulty_level) AS highest_level FROM practice_sessions WHERE material_id=m.id AND user_id=:userId AND status='completed') p ON true WHERE m.status='active' AND m.subtest::text=:code ORDER BY m.title`, { replacements: { userId, code }, type: QueryTypes.SELECT });
+  const rows = await sequelize.query(`SELECT m.id,m.title,m.description,ms.subtest,COALESCE(q.available,0)::int AS available_questions,COALESCE(p.correct,0)::int AS correct,COALESCE(p.attempted,0)::int AS attempted,COALESCE(p.sessions,0)::int AS total_sessions,COALESCE(p.highest_level,0)::int AS highest_completed_level FROM materials m JOIN material_subtests ms ON ms.material_id=m.id LEFT JOIN LATERAL (SELECT COUNT(*) AS available FROM questions WHERE material_id=m.id AND status='active' AND question_type='multiple_choice') q ON true LEFT JOIN LATERAL (SELECT SUM(correct_count) AS correct,SUM(correct_count+wrong_count) AS attempted,COUNT(*) AS sessions,MAX(difficulty_level) AS highest_level FROM practice_sessions WHERE material_id=m.id AND user_id=:userId AND status='completed') p ON true WHERE m.status='active' AND ms.subtest=:code ORDER BY m.title`, { replacements: { userId, code }, type: QueryTypes.SELECT });
   return rows.map(row => ({ id: row.id, title: row.title, description: row.description, subtest: row.subtest, available_questions: Number(row.available_questions), attempted: Number(row.attempted), accuracy: percent(row.correct, row.attempted), total_sessions: Number(row.total_sessions), highest_completed_level: Number(row.highest_completed_level) }));
 }
 
@@ -68,17 +68,38 @@ async function sessionView(userId, sessionId) {
   return { session_id: session.session_id, material_id: session.material_id, subtest: session.subtest, difficulty_level: session.difficulty_level, question_count: session.question_count, status: session.status, started_at: session.started_at, questions: session.question_ids.map(id => { const question = byId.get(id); const answer = byAnswer.get(id); return question ? { question_id: id, question: question.question, options: question.options, answered: Boolean(answer?.answered_at), selected_answer: answer?.selected_answer || null, ...(answer?.answered_at ? { feedback: { selected_answer: answer.selected_answer, is_correct: answer.is_correct, correct_answer: question.correct_answer, explanation: question.explanation } } : {}) } : null; }).filter(Boolean) };
 }
 async function start(userId, input) {
-  const materialId = positiveId(input?.material_id), level = Number(input?.difficulty_level), count = Number(input?.question_count ?? 10);
+  const materialId = positiveId(input?.material_id), requestedSubtest = String(input?.subtest || '').toUpperCase(), level = Number(input?.difficulty_level), count = Number(input?.question_count ?? 10);
   if (!materialId || !Number.isInteger(level) || level < 1 || level > 4 || ![5, 10, 15, 20].includes(count)) throw error('Pilihan latihan tidak valid.');
   const material = await Material.findOne({ where: { id: materialId, status: 'active' } });
   if (!material) throw error('Materi aktif tidak ditemukan.', 404);
-  const available = await Question.count({ where: { material_id: materialId, subtest: material.subtest, difficulty_level: level, status: 'active', question_type: 'multiple_choice' } });
+  const [relation] = await sequelize.query('SELECT 1 FROM material_subtests WHERE material_id=:materialId AND subtest=:requestedSubtest', { replacements: { materialId, requestedSubtest }, type: QueryTypes.SELECT });
+  if (!relation) throw error('Materi tidak tersedia untuk subtes tersebut.', 400);
+  const available = await Question.count({ where: { material_id: materialId, subtest: requestedSubtest, difficulty_level: level, status: 'active', question_type: 'multiple_choice' } });
   if (available < count) throw error(`Hanya ${available} soal aktif tersedia untuk level ini.`);
-  const selected = await Question.findAll({ where: { material_id: materialId, subtest: material.subtest, difficulty_level: level, status: 'active', question_type: 'multiple_choice' }, attributes: ['id'], order: sequelize.random(), limit: count });
-  if (selected.length !== count) throw error('Jumlah soal berubah. Silakan coba lagi.', 409);
-  const questionIds = selected.map(row => row.id);
+  const baseSql = `FROM questions q
+    WHERE q.material_id=:materialId AND q.subtest::text=:requestedSubtest
+      AND q.difficulty_level=:level AND q.status='active' AND q.question_type='multiple_choice'`;
+  const unseen = await sequelize.query(`SELECT q.id ${baseSql}
+    AND NOT EXISTS (
+      SELECT 1 FROM practice_answers pa
+      JOIN practice_sessions ps ON ps.session_id=pa.session_id
+      WHERE ps.user_id=:userId AND pa.question_id=q.id AND pa.answered_at IS NOT NULL
+    ) ORDER BY RANDOM() LIMIT :count`, {
+    replacements: { materialId, requestedSubtest, level, userId, count }, type: QueryTypes.SELECT,
+  });
+  const remaining = count - unseen.length;
+  const attempted = remaining > 0 ? await sequelize.query(`SELECT q.id ${baseSql}
+    AND EXISTS (
+      SELECT 1 FROM practice_answers pa
+      JOIN practice_sessions ps ON ps.session_id=pa.session_id
+      WHERE ps.user_id=:userId AND pa.question_id=q.id AND pa.answered_at IS NOT NULL
+    ) ORDER BY RANDOM() LIMIT :remaining`, {
+    replacements: { materialId, requestedSubtest, level, userId, remaining }, type: QueryTypes.SELECT,
+  }) : [];
+  const questionIds = [...unseen, ...attempted].map(row => Number(row.id));
+  if (questionIds.length !== count) throw error('Jumlah soal berubah. Silakan coba lagi.', 409);
   const session = await sequelize.transaction(async transaction => {
-    const created = await PracticeSession.create({ user_id: userId, subtest: material.subtest, material_id: material.id, difficulty_level: level, question_ids: questionIds, question_count: count, unanswered_count: count, status: 'in_progress' }, { transaction });
+    const created = await PracticeSession.create({ user_id: userId, subtest: requestedSubtest, material_id: material.id, difficulty_level: level, question_ids: questionIds, question_count: count, unanswered_count: count, status: 'in_progress' }, { transaction });
     await PracticeAnswer.bulkCreate(questionIds.map(questionId => ({ session_id: created.session_id, question_id: questionId })), { transaction });
     return created;
   });
@@ -127,3 +148,4 @@ async function complete(userId, sessionId) {
   return result(userId, sessionId);
 }
 module.exports = { overview, materials, levels, start, sessionView, submitAnswer, complete, result, error, LEVELS };
+

@@ -7,6 +7,7 @@ const Question = sequelize.define('Question', {
   question_type: { type: DataTypes.STRING(30), allowNull: false, defaultValue: 'multiple_choice' },
   subtest: { type: DataTypes.ENUM('PU', 'PPU', 'PBM', 'PK', 'LBI', 'LBE', 'PM'), allowNull: false },
   category: { type: DataTypes.STRING(100), allowNull: false },
+  category_id: { type: DataTypes.INTEGER, allowNull: true },
   difficulty: { type: DataTypes.ENUM('easy', 'medium', 'hard'), allowNull: false },
   difficulty_level: { type: DataTypes.INTEGER, allowNull: false, defaultValue: 1, validate: { min: 1, max: 4 } },
   material_id: { type: DataTypes.INTEGER, allowNull: true },

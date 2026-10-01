@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const jwt = require('jsonwebtoken');
 const app = require('../src/app');
 const { sequelize } = require('../src/config/database');
-const { User, Material, Question, PracticeSession, PracticeAnswer, StudyProgress } = require('../src/models');
+const { User, Material, MaterialSubtest, Question, PracticeSession, PracticeAnswer, StudyProgress } = require('../src/models');
 
 async function main() {
   await require('../src/services/practiceMigration.service').preparePracticeSchema();
@@ -14,6 +14,7 @@ async function main() {
   const base = `http://127.0.0.1:${server.address().port}/api/user/practice`;
   const request = (path = '', method = 'GET', body, role = 2, id = user.user_id) => fetch(base + path, { method, headers: { Authorization: `Bearer ${jwt.sign({ user_id: id, role }, process.env.JWT_SECRET, { expiresIn: '5m' })}`, 'Content-Type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}) });
   let material, sessionId;
+  const sessionIds = [];
   const questionIds = [];
   try {
     assert.equal((await fetch(base)).status, 401);
@@ -23,23 +24,25 @@ async function main() {
     assert.equal(overview.status, 200);
     assert.equal((await overview.json()).data.subtests.length, 7);
     material = await Material.create({ title: 'Materi Tes Practice', description: 'Integration', subtest: 'PK', category: 'Tes', status: 'active', file_key: `practice-test-${Date.now()}`, file_name: 'test.pdf', file_mime: 'application/pdf', file_size: 1, created_by_id: user.user_id });
+    await MaterialSubtest.create({ material_id: material.id, subtest: 'PK' });
     const options = ['A','B','C','D','E'].map((key, index) => ({ key, text: `Opsi ${index}` }));
-    for (let i = 0; i < 5; i++) {
+    for (let i = 0; i < 10; i++) {
       const question = await Question.create({ question: `Berapa hasil ${i}+2?`, subtest: 'PK', category: 'Tes', difficulty: 'easy', difficulty_level: 1, material_id: material.id, options, correct_answer: 'A', explanation: 'Pembahasan tes.', status: 'active', created_by_id: user.user_id });
       questionIds.push(question.id);
     }
     const draft = await Question.create({ question: 'Soal draft tidak boleh muncul', subtest: 'PK', category: 'Tes', difficulty: 'easy', difficulty_level: 1, material_id: material.id, options, correct_answer: 'A', explanation: 'Draft.', status: 'draft', created_by_id: user.user_id });
     questionIds.push(draft.id);
     const levels = (await (await request(`/materials/${material.id}/levels`)).json()).data;
-    assert.equal(levels.levels[0].available_questions, 5);
+    assert.equal(levels.levels[0].available_questions, 10);
     const materialList = await request('/subtests/PK/materials');
     assert.equal(materialList.status, 200);
-    assert.ok((await materialList.json()).data.some(item => item.id === material.id && item.available_questions === 5));
-    assert.equal((await request('/session', 'POST', { material_id: material.id, difficulty_level: 1, question_count: 10 })).status, 400);
-    const started = await request('/session', 'POST', { material_id: material.id, difficulty_level: 1, question_count: 5, user_id: 999999 });
+    assert.ok((await materialList.json()).data.some(item => item.id === material.id && item.available_questions === 10));
+    assert.equal((await request('/session', 'POST', { material_id: material.id, subtest: 'PK', difficulty_level: 1, question_count: 20 })).status, 400);
+    const started = await request('/session', 'POST', { material_id: material.id, subtest: 'PK', difficulty_level: 1, question_count: 5, user_id: 999999 });
     assert.equal(started.status, 201);
     const session = (await started.json()).data;
     sessionId = session.session_id;
+    sessionIds.push(sessionId);
     assert.equal(session.questions.length, 5);
     assert.ok(session.questions.every(row => !Object.hasOwn(row, 'correct_answer') && !Object.hasOwn(row, 'explanation') && !row.question.includes('draft')));
     assert.equal((await request(`/session/${sessionId}`, 'GET', null, 2, 999999)).status, 404);
@@ -62,9 +65,14 @@ async function main() {
     await request(`/session/${sessionId}/complete`, 'PUT');
     const after = await StudyProgress.sum('soal_dikerjakan', { where: { user_id: user.user_id, materi_id: material.id } }) || 0;
     assert.equal(after - before, 1);
+    const next = await request('/session', 'POST', { material_id: material.id, subtest: 'PK', difficulty_level: 1, question_count: 5 });
+    assert.equal(next.status, 201);
+    const nextSession = (await next.json()).data;
+    sessionIds.push(nextSession.session_id);
+    assert.equal(nextSession.questions.some(item => item.question_id === session.questions[0].question_id), false, 'soal yang sudah dijawab tidak dipilih selama soal belum dijawab masih cukup');
     console.log('User Practice integration checks passed');
   } finally {
-    if (sessionId) { await StudyProgress.destroy({ where: { user_id: user.user_id, materi_id: material?.id } }); await PracticeAnswer.destroy({ where: { session_id: sessionId } }); await PracticeSession.destroy({ where: { session_id: sessionId } }); }
+    if (sessionIds.length) { await StudyProgress.destroy({ where: { user_id: user.user_id, materi_id: material?.id } }); await PracticeAnswer.destroy({ where: { session_id: sessionIds } }); await PracticeSession.destroy({ where: { session_id: sessionIds } }); }
     if (questionIds.length) await Question.destroy({ where: { id: questionIds } });
     if (material) await material.destroy();
     await new Promise(resolve => server.close(resolve));

@@ -27,7 +27,7 @@ async function facts(userId) {
     TryoutRecap.findAll({ where: { user_id: userId }, attributes: ['total_score','recap_at'], order: [['recap_at','ASC'],['recap_id','ASC']] }),
     StudyPlan.count({ where: { user_id: userId } }),
     StudyPlan.count({ where: { user_id: userId, status: 'completed' } }),
-    sequelize.query("SELECT m.subtest::text AS code,COUNT(*)::int AS total,COUNT(ump.progress_id) FILTER (WHERE ump.status='completed')::int AS completed FROM materials m LEFT JOIN user_material_progress ump ON ump.material_id=m.id AND ump.user_id=$userId WHERE m.status='active' GROUP BY m.subtest", { bind: { userId }, type: QueryTypes.SELECT }),
+    sequelize.query("SELECT ms.subtest AS code,COUNT(DISTINCT m.id)::int AS total,COUNT(DISTINCT ump.material_id) FILTER (WHERE ump.status='completed')::int AS completed FROM materials m JOIN material_subtests ms ON ms.material_id=m.id LEFT JOIN user_material_progress ump ON ump.material_id=m.id AND ump.user_id=$userId WHERE m.status='active' GROUP BY ms.subtest", { bind: { userId }, type: QueryTypes.SELECT }),
     sequelize.query("SELECT DISTINCT day FROM (SELECT (created_at AT TIME ZONE 'Asia/Jakarta')::date::text AS day FROM study_progress WHERE user_id=$userId AND (waktu_belajar>0 OR soal_dikerjakan>0) UNION SELECT (completed_at AT TIME ZONE 'Asia/Jakarta')::date::text AS day FROM practice_sessions WHERE user_id=$userId AND status='completed' AND correct_count+wrong_count>0) activity ORDER BY day", { bind: { userId }, type: QueryTypes.SELECT }),
   ]);
   const days = new Set(activityDays.map(row => row.day));

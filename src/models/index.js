@@ -15,6 +15,9 @@ const Achievement = require('./Achievement');
 const UserAchievement = require('./UserAchievement');
 const Notification = require('./Notification');
 const TutorProfile = require('./TutorProfile');
+const ContentCategory = require('./ContentCategory');
+const MaterialSubtest = require('./MaterialSubtest');
+const MaterialCategory = require('./MaterialCategory');
 
 const Provinsi = require("./Provinsi");
 const KotaKab = require("./KotaKab");
@@ -66,6 +69,12 @@ User.hasMany(PracticeSession,{foreignKey:'user_id',as:'practice_sessions'});
 PracticeSession.belongsTo(User,{foreignKey:'user_id',as:'user'});
 Material.hasMany(Question,{foreignKey:'material_id',as:'practice_questions'});
 Question.belongsTo(Material,{foreignKey:'material_id',as:'material'});
+ContentCategory.hasMany(Material,{foreignKey:'category_id',as:'materials'});
+Material.belongsTo(ContentCategory,{foreignKey:'category_id',as:'category_master'});
+ContentCategory.hasMany(Question,{foreignKey:'category_id',as:'questions'});
+Question.belongsTo(ContentCategory,{foreignKey:'category_id',as:'category_master'});
+Material.belongsToMany(ContentCategory,{through:MaterialCategory,foreignKey:'material_id',otherKey:'category_id',as:'content_categories'});
+ContentCategory.belongsToMany(Material,{through:MaterialCategory,foreignKey:'category_id',otherKey:'material_id',as:'related_materials'});
 Material.hasMany(PracticeSession,{foreignKey:'material_id',as:'practice_sessions'});
 PracticeSession.belongsTo(Material,{foreignKey:'material_id',as:'material'});
 PracticeSession.hasMany(PracticeAnswer,{foreignKey:'session_id',as:'answers'});
@@ -130,6 +139,9 @@ module.exports = {
   UserAchievement,
   Notification,
   TutorProfile,
+  ContentCategory,
+  MaterialSubtest,
+  MaterialCategory,
   Provinsi,
   KotaKab,
   KampusPtn,
