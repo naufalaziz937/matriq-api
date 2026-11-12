@@ -98,9 +98,20 @@ async function history(userId, query = {}) {
   if (query.date_from || query.date_to) where.recap_at = { ...(query.date_from ? { [Op.gte]: new Date(`${query.date_from}T00:00:00Z`) } : {}), ...(query.date_to ? { [Op.lt]: new Date(Date.parse(`${query.date_to}T00:00:00Z`) + 86400000) } : {}) };
   const { rows, count } = await TryoutRecap.findAndCountAll({ where, order: [['recap_at', query.sort === 'oldest' ? 'ASC' : 'DESC'], ['recap_id', query.sort === 'oldest' ? 'ASC' : 'DESC']], limit, offset: (page - 1) * limit });
   const recaps = rows.map(serialized);
-  for (const row of recaps) {
-    const previous = await TryoutRecap.findOne({ where: { user_id: userId, [Op.or]: [{ recap_at: { [Op.lt]: row.recap_at } }, { recap_at: row.recap_at, recap_id: { [Op.lt]: row.recap_id } }] }, order: [['recap_at', 'DESC'], ['recap_id', 'DESC']], attributes: ['total_score'] });
-    row.delta = previous ? round(row.total_score - Number(previous.total_score)) : null;
+  if (recaps.length) {
+    const ids = recaps.map(row => row.recap_id);
+    const deltas = await sequelize.query(`SELECT current.recap_id, current.total_score - previous.total_score AS delta
+      FROM tryout_recap current
+      LEFT JOIN LATERAL (
+        SELECT total_score FROM tryout_recap prior
+        WHERE prior.user_id = current.user_id
+          AND (prior.recap_at, prior.recap_id) < (current.recap_at, current.recap_id)
+        ORDER BY prior.recap_at DESC, prior.recap_id DESC LIMIT 1
+      ) previous ON true
+      WHERE current.user_id = $userId AND current.recap_id IN (:ids)`,
+    { bind: { userId }, replacements: { ids }, type: QueryTypes.SELECT });
+    const deltaById = new Map(deltas.map(row => [Number(row.recap_id), row.delta == null ? null : round(Number(row.delta))]));
+    for (const row of recaps) row.delta = deltaById.get(row.recap_id) ?? null;
   }
   return { recaps, pagination: { page, limit, total: count, total_pages: Math.max(1, Math.ceil(count / limit)) } };
 }

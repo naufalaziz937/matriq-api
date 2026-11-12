@@ -31,6 +31,39 @@ async function rows(userId) {
     return { material_id: material.id, title: material.title, description: material.description, subtest: material.subtest, subtests: material.subtests, category: material.category, categories: material.categories, file_name: material.file_name, file_mime: material.file_mime, file_size: material.file_size, created_at: material.created_at, status: record?.status || 'not_started', progress: Number(record?.progress_percentage || 0), topics_total: 1, topics_completed: record?.status === 'completed' ? 1 : 0, practice_question_count: byQuestions.get(material.id) || 0, started_at: record?.started_at || null, completed_at: record?.completed_at || null, last_accessed_at: record?.last_accessed_at || null };
   });
 }
+async function pageRows(userId, { selected, status, search, limit, offset }) {
+  const where = { status: 'active' };
+  if (selected) {
+    const ids = await require('./materialRelations.service').matchingMaterialIds(selected, null);
+    if (!ids.length) return { items: [], count: 0 };
+    where.id = ids;
+  }
+  if (search) where[Op.or] = [
+    sequelize.where(sequelize.fn('LOWER', sequelize.col('title')), { [Op.like]: `%${search}%` }),
+    sequelize.where(sequelize.fn('LOWER', sequelize.fn('COALESCE', sequelize.col('description'), '')), { [Op.like]: `%${search}%` }),
+    sequelize.where(sequelize.fn('LOWER', sequelize.col('subtest')), { [Op.like]: `%${search}%` }),
+  ];
+  const progressWhere = { user_id: userId };
+  if (status !== 'all') progressWhere.status = status;
+  const progressOptions = { model: UserMaterialProgress, as: 'learning_progress', attributes: [], required: status !== 'all', where: progressWhere };
+  const { rows: materialRows, count } = await Material.findAndCountAll({
+    where, include: [progressOptions], distinct: true,
+    attributes: ['id', 'title', 'description', 'subtest', 'category', 'file_name', 'file_mime', 'file_size', 'created_at', 'updated_at'],
+    order: [['subtest', 'ASC'], ['title', 'ASC'], ['id', 'ASC']], limit, offset,
+  });
+  const [progress, questionCounts] = await Promise.all([
+    UserMaterialProgress.findAll({ where: { user_id: userId }, attributes: ['material_id', 'status', 'progress_percentage', 'started_at', 'completed_at', 'last_accessed_at'] }),
+    sequelize.query("SELECT material_id,COUNT(*)::int AS total FROM questions WHERE material_id IN (:ids) AND status='active' AND question_type='multiple_choice' GROUP BY material_id", { replacements: { ids: materialRows.map(row => row.id) }, type: QueryTypes.SELECT }),
+  ]);
+  const materials = await attachRelations(materialRows);
+  const byProgress = new Map(progress.map(row => [row.material_id, row.toJSON()]));
+  const byQuestions = new Map(questionCounts.map(row => [row.material_id, Number(row.total)]));
+  const items = materials.map(material => {
+    const record = byProgress.get(material.id);
+    return { material_id: material.id, title: material.title, description: material.description, subtest: material.subtest, subtests: material.subtests, category: material.category, categories: material.categories, file_name: material.file_name, file_mime: material.file_mime, file_size: material.file_size, created_at: material.created_at, status: record?.status || 'not_started', progress: Number(record?.progress_percentage || 0), topics_total: 1, topics_completed: record?.status === 'completed' ? 1 : 0, practice_question_count: byQuestions.get(material.id) || 0, started_at: record?.started_at || null, completed_at: record?.completed_at || null, last_accessed_at: record?.last_accessed_at || null };
+  });
+  return { items, count };
+}
 function summarize(items) {
   const completed = items.filter(row => row.status === 'completed').length;
   const inProgress = items.filter(row => row.status === 'in_progress').length;
@@ -45,7 +78,7 @@ async function overview(userId, query = {}) {
   if (selected && !SUBTESTS.some(row => row.code === selected)) throw invalid('Filter subtes tidak valid.');
   if (!['all', 'not_started', 'in_progress', 'completed'].includes(status)) throw invalid('Filter status tidak valid.');
   const page = Math.max(1, Number.parseInt(query.page, 10) || 1), limit = Math.min(100, Math.max(1, Number.parseInt(query.limit, 10) || 12));
-  const all = await rows(userId);
+  const [all, pageData] = await Promise.all([rows(userId), pageRows(userId, { selected, status, search, limit, offset: (page - 1) * limit })]);
   const subtests = subtestProgress(all);
   const continueLearning = all.filter(row => row.status === 'in_progress').sort((a, b) => new Date(b.last_accessed_at || b.started_at || 0) - new Date(a.last_accessed_at || a.started_at || 0))[0] || null;
   const weakest = subtests.filter(row => row.total_materials > 0).sort((a, b) => a.progress - b.progress || a.code.localeCompare(b.code))[0];
@@ -55,8 +88,7 @@ async function overview(userId, query = {}) {
   const recommended = all.filter(row => appliesTo(row, focus) && row.status !== 'completed').sort((a, b) => (a.status === 'in_progress' ? -1 : 0) - (b.status === 'in_progress' ? -1 : 0) || a.title.localeCompare(b.title)).slice(0, 3).map(row => ({ ...row, reason: practiceFocus ? `Akurasi Practice ${focus} ${practiceFocus.accuracy}% dari ${practiceFocus.attempted} soal.` : `Progres materi ${focus} masih ${weakest?.progress || 0}%.` }));
   const continue_learning = continueLearning || recommended[0] || null;
   const completed_materials = all.filter(row => row.status === 'completed').sort((a, b) => new Date(b.completed_at || 0) - new Date(a.completed_at || 0)).slice(0, 5);
-  const filtered = all.filter(row => (!selected || appliesTo(row, selected)) && (status === 'all' || row.status === status) && (!search || `${row.title} ${row.description || ''} ${row.subtest}`.toLowerCase().includes(search)));
-  return { summary: summarize(all), subtests, continue_learning, recommended, completed_materials, materials: filtered.slice((page - 1) * limit, page * limit), pagination: { page, limit, total: filtered.length, total_pages: Math.max(1, Math.ceil(filtered.length / limit)) }, snbt_year: Number(await getSettingValue('active_snbt_year')) || null };
+  return { summary: summarize(all), subtests, continue_learning, recommended, completed_materials, materials: pageData.items, pagination: { page, limit, total: pageData.count, total_pages: Math.max(1, Math.ceil(pageData.count / limit)) }, snbt_year: Number(await getSettingValue('active_snbt_year')) || null };
 }
 
 async function detail(userId, id) {
