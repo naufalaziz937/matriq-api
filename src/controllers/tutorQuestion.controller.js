@@ -2,7 +2,7 @@ const { Op, QueryTypes } = require('sequelize');
 const { sequelize } = require('../config/database');
 const { Question, User } = require('../models');
 const notifications = require('../services/notification.service');
-const { validateQuestion, materialError } = require('./adminQuestion.controller');
+const { validateQuestion, categoryError } = require('./adminQuestion.controller');
 const creator = { model: User, as: 'created_by', attributes: ['user_id','nama','role','foto_profile'] };
 const reviewer = { model: User, as: 'reviewer', attributes: ['user_id','nama','role'] };
 const fail = (res,status,message) => res.status(status).json({ success:false,message });
@@ -35,7 +35,7 @@ async function create(req,res) {
   const requiresReview=await require('../services/settings.service').getSettingValue('tutor_submission_requires_review',true);
   const status=req.body?.status==='draft'?'draft':requiresReview?'review':'active';
   const result=validateQuestion({...req.body,status});if(result.error)return fail(res,400,result.error);
-  try { const issue=await materialError(result.value);if(issue)return fail(res,400,issue);
+  try { const issue=await categoryError(result.value);if(issue)return fail(res,400,issue);
     const item=await Question.create({...result.value,status,created_by_id:req.user.user_id,submitted_at:status==='draft'?null:new Date(),reviewed_by_id:null,reviewed_at:null,rejection_reason:null});
     const saved=await Question.findByPk(item.id,{include:[creator]});
     if(status==='review') await notifications.adminsAfterEvent({type:'new_question_review',title:'Soal Baru Menunggu Review',message:`${saved.created_by?.nama || 'Tutor'} mengirim soal ${String(saved.question).slice(0,80)}.`,actionUrl:'/moderation'});
@@ -50,7 +50,7 @@ async function update(req,res) {
     if(item.status==='active')return fail(res,400,'Soal aktif tidak dapat diedit langsung');
     if(item.status==='review' && !(await require('../services/settings.service').getSettingValue('tutor_can_edit_while_review',false))) return fail(res,400,'Soal yang sedang direview tidak dapat diedit');
     const result=validateQuestion({...item.toJSON(),...(req.body||{}),status:item.status});if(result.error)return fail(res,400,result.error);
-    const issue=await materialError(result.value);if(issue)return fail(res,400,issue);
+    const issue=await categoryError(result.value);if(issue)return fail(res,400,issue);
     const {status:_ignored,...content}=result.value;
     const [updated]=await Question.update(content,{where:{id,created_by_id:req.user.user_id,status:{[Op.in]:['draft','review','rejected']}}});
     if(!updated)return fail(res,409,'Status soal berubah. Muat ulang detail.');
@@ -64,7 +64,7 @@ async function submit(req,res) {
   const targetStatus=requiresReview?'review':'active';
   try {
     const item=await Question.findOne({where:{id,created_by_id:req.user.user_id}});
-    if(item && targetStatus==='active'){const issue=await materialError({...item.toJSON(),status:'active'});if(issue)return fail(res,400,issue);}
+    if(item && targetStatus==='active'){const issue=await categoryError({...item.toJSON(),status:'active'});if(issue)return fail(res,400,issue);}
     const [updated]=await Question.update({status:targetStatus,submitted_at:new Date(),reviewed_by_id:null,reviewed_at:null,rejection_reason:null},{where:{id,created_by_id:req.user.user_id,status:{[Op.in]:allowResubmit?['draft','rejected']:['draft']}}});
     if(!updated){const item=await Question.findOne({where:{id,created_by_id:req.user.user_id}});return fail(res,item?.status==='rejected'&&!allowResubmit?403:item?400:404,item?.status==='rejected'&&!allowResubmit?'Pengiriman ulang soal ditolak dinonaktifkan':item?'Hanya draft atau soal ditolak yang dapat dikirim ulang':'Soal tidak ditemukan');}
     const saved=await Question.findByPk(id,{include:[creator]});

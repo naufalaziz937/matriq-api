@@ -15,19 +15,18 @@ const formatDay = value => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ja
 const previousDay = value => new Date(Date.parse(`${value}T00:00:00Z`) - 86400000).toISOString().slice(0, 10);
 
 async function seedDefinitions() {
-  await Achievement.bulkCreate(definitions, { ignoreDuplicates: true });
+  await Achievement.bulkCreate(definitions, { updateOnDuplicate: ['name','description','category','rarity','icon','condition_type','condition_value','xp_reward','is_active','sort_order'] });
 }
 async function getAchievementDefinitions() { return Achievement.findAll({ where: { is_active: true }, order: [['sort_order','ASC'],['achievement_id','ASC']] }); }
 
 async function facts(userId) {
-  const [a, roadmap, sessions, recaps, planCount, planCompleted, materialStats, activityDays] = await Promise.all([
+  const [a, roadmap, sessions, recaps, planCount, planCompleted, activityDays] = await Promise.all([
     analytics(userId, { range: 'all' }),
     buildUserRoadmap(userId),
     PracticeSession.findAll({ where: { user_id: userId, status: 'completed' }, attributes: ['difficulty_level','correct_count','wrong_count','accuracy','completed_at'] }),
     TryoutRecap.findAll({ where: { user_id: userId }, attributes: ['total_score','recap_at'], order: [['recap_at','ASC'],['recap_id','ASC']] }),
     StudyPlan.count({ where: { user_id: userId } }),
     StudyPlan.count({ where: { user_id: userId, status: 'completed' } }),
-    sequelize.query("SELECT ms.subtest AS code,COUNT(DISTINCT m.id)::int AS total,COUNT(DISTINCT ump.material_id) FILTER (WHERE ump.status='completed')::int AS completed FROM materials m JOIN material_subtests ms ON ms.material_id=m.id LEFT JOIN user_material_progress ump ON ump.material_id=m.id AND ump.user_id=$userId WHERE m.status='active' GROUP BY ms.subtest", { bind: { userId }, type: QueryTypes.SELECT }),
     sequelize.query("SELECT DISTINCT day FROM (SELECT (created_at AT TIME ZONE 'Asia/Jakarta')::date::text AS day FROM study_progress WHERE user_id=$userId AND (waktu_belajar>0 OR soal_dikerjakan>0) UNION SELECT (completed_at AT TIME ZONE 'Asia/Jakarta')::date::text AS day FROM practice_sessions WHERE user_id=$userId AND status='completed' AND correct_count+wrong_count>0) activity ORDER BY day", { bind: { userId }, type: QueryTypes.SELECT }),
   ]);
   const days = new Set(activityDays.map(row => row.day));
@@ -40,16 +39,16 @@ async function facts(userId) {
     if (index > 0 && scoreList[index] > runningBest) personalBest = true;
     runningBest = Math.max(runningBest, scoreList[index]);
   }
-  return { a, roadmap, sessions, recaps, planCount, planCompleted, materialStats, longestStreak, improvement3, personalBest, days };
+  return { a, roadmap, sessions, recaps, planCount, planCompleted, longestStreak, improvement3, personalBest, days };
 }
 
 function condition(definition, context) {
-  const { a, roadmap, sessions, recaps, planCount, planCompleted, materialStats, longestStreak, improvement3, personalBest } = context;
+  const { a, roadmap, sessions, recaps, planCount, planCompleted, longestStreak, improvement3, personalBest } = context;
   const type = definition.condition_type, threshold = Number(definition.condition_value);
   const practice = a.practice || {}, target = a.target || {}, best = Number(a.tryout?.best_all_time || 0);
   const from = value => ({ value: round(value), target: threshold });
-  if (type === 'materials_completed') return from(roadmap.study_summary.completed_materials);
-  if (type === 'material_master') return from(materialStats.filter(row => row.total > 0 && row.completed === row.total).length);
+  if (type === 'categories_practiced') return from(roadmap.study_summary.practiced_categories);
+  if (type === 'category_master') return from(roadmap.subtests.filter(row => row.topics_total > 0 && row.topics_completed === row.topics_total).length);
   if (type === 'practice_sessions') return from(practice.total_sessions || 0);
   if (type === 'practice_questions') return from(practice.questions_attempted || 0);
   if (type === 'sharp_mind') return from(sessions.filter(row => Number(row.correct_count) + Number(row.wrong_count) >= 20 && Number(row.accuracy) >= 80).length);

@@ -6,7 +6,7 @@
   "scripts": {
     "start": "node server.js",
     "dev": "node server.js",
-    "test": "node --test-isolation=none --test tests/adminQuestion.test.js"
+    "test": "node --test-isolation=none --test tests/adminQuestion.test.js tests/adminReportFiles.test.js tests/adminSettings.test.js"
   },
   "dependencies": {
     "bcrypt": "^6.0.0",

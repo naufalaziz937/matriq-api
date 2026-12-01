@@ -1,7 +1,7 @@
 const { Op, QueryTypes } = require('sequelize');
 const { sequelize } = require('../config/database');
-const { Question, User, Material } = require('../models');
-const { materialError } = require('./adminQuestion.controller');
+const { Question, User } = require('../models');
+const { categoryError } = require('./adminQuestion.controller');
 const notifications = require('../services/notification.service');
 
 const creator = { model: User, as: 'created_by', attributes: ['user_id', 'nama', 'role', 'foto_profile'], required: true, where: { role: 3 } };
@@ -40,10 +40,10 @@ async function getModerationQueue(req, res) {
     where.push(key==='date_from' ? 'COALESCE(q.submitted_at,q.created_at) >= CAST(:date_from AS date)' : "COALESCE(q.submitted_at,q.created_at) < CAST(:date_to AS date) + INTERVAL '1 day'");
   }
   const order = req.query.sort === 'newest' ? 'COALESCE(q.submitted_at,q.created_at) DESC,q.id DESC' : 'COALESCE(q.submitted_at,q.created_at) ASC,q.id ASC';
-  const from = `FROM questions q JOIN users u ON u.user_id=q.created_by_id LEFT JOIN users reviewer ON reviewer.user_id=q.reviewed_by_id LEFT JOIN materials m ON m.id=q.material_id WHERE ${where.join(' AND ')}`;
+  const from = `FROM questions q JOIN users u ON u.user_id=q.created_by_id LEFT JOIN users reviewer ON reviewer.user_id=q.reviewed_by_id WHERE ${where.join(' AND ')}`;
   try {
     const [count] = await sequelize.query(`SELECT COUNT(*)::int total ${from}`, { replacements, type: QueryTypes.SELECT });
-    const data = await sequelize.query(`SELECT q.id,q.question,q.subtest,q.category,q.difficulty,q.difficulty_level,q.material_id,m.title AS material_title,q.status,q.created_at,q.updated_at,q.submitted_at,q.reviewed_at,q.rejection_reason,
+    const data = await sequelize.query(`SELECT q.id,q.question,q.subtest,q.category,q.difficulty,q.difficulty_level,q.status,q.created_at,q.updated_at,q.submitted_at,q.reviewed_at,q.rejection_reason,
       json_build_object('user_id',u.user_id,'nama',u.nama,'role',u.role,'foto_profile',u.foto_profile) creator,
       CASE WHEN reviewer.user_id IS NULL THEN NULL ELSE json_build_object('user_id',reviewer.user_id,'nama',reviewer.nama,'role',reviewer.role) END reviewer
       ${from} ORDER BY ${order} LIMIT :limit OFFSET :offset`, { replacements, type: QueryTypes.SELECT });
@@ -54,7 +54,7 @@ async function getModerationQueue(req, res) {
 async function getModerationDetail(req, res) {
   const id = validId(req.params.id); if (!id) return fail(res, 400, 'ID soal tidak valid');
   try {
-    const item = await Question.findByPk(id, { include: [creator, reviewer, { model: Material, as: 'material', attributes: ['id', 'title', 'subtest'] }] });
+    const item = await Question.findByPk(id, { include: [creator, reviewer] });
     if (!item) return fail(res, 404, 'Soal Tutor tidak ditemukan');
     res.json({ success: true, data: item });
   } catch(error) { console.error('MODERATION DETAIL:', error); fail(res, 500, 'Gagal memuat detail soal'); }
@@ -69,7 +69,7 @@ async function review(req, res, status) {
     const item = await Question.findByPk(id, { include: [creator] });
     if (!item) return fail(res, 404, 'Soal Tutor tidak ditemukan');
     if (item.status !== 'review') return fail(res, 400, 'Hanya soal menunggu review yang dapat dimoderasi');
-    if (status === 'active') { const issue = await materialError({ ...item.toJSON(), status: 'active' }); if (issue) return fail(res, 400, issue); }
+    if (status === 'active') { const issue = await categoryError({ ...item.toJSON(), status: 'active' }); if (issue) return fail(res, 400, issue); }
     const [updated] = await Question.update({ status, reviewed_by_id: req.user.user_id, reviewed_at: new Date(), rejection_reason: status === 'rejected' ? reason : null }, { where: { id, status: 'review' } });
     if (!updated) return fail(res, 409, 'Status soal sudah berubah. Muat ulang daftar.');
     const saved = await Question.findByPk(id, { include: [creator, reviewer] });

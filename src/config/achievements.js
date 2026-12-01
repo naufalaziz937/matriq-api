@@ -1,8 +1,8 @@
 const rows = [
-  ['first_step','First Step','Selesaikan materi pertama.','learning','common','BookOpen','materials_completed',1],
-  ['bookworm','Bookworm','Selesaikan 10 materi aktif.','learning','rare','BookOpen', 'materials_completed',10],
-  ['knowledge_seeker','Knowledge Seeker','Selesaikan 25 materi aktif.','learning','epic','BookOpen','materials_completed',25],
-  ['material_master','Material Master','Selesaikan seluruh materi aktif pada satu subtes.','learning','epic','GraduationCap','material_master',1],
+  ['first_step','First Step','Latih kategori soal pertamamu.','learning','common','BookOpen','categories_practiced',1],
+  ['bookworm','Bookworm','Latih 10 kategori soal.','learning','rare','BookOpen', 'categories_practiced',10],
+  ['knowledge_seeker','Knowledge Seeker','Latih 25 kategori soal.','learning','epic','BookOpen','categories_practiced',25],
+  ['material_master','Category Master','Latih seluruh kategori soal pada satu subtes.','learning','epic','GraduationCap','category_master',1],
   ['first_practice','First Practice','Selesaikan sesi Practice pertama.','practice','common','Brain','practice_sessions',1],
   ['questions_100','100 Questions','Jawab 100 soal Practice.','practice','common','Target','practice_questions',100],
   ['questions_500','500 Questions','Jawab 500 soal Practice.','practice','rare','Target','practice_questions',500],

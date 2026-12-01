@@ -17,7 +17,6 @@ const startServer = async () => {
     await require("./src/services/achievement.service").seedDefinitions();
     await require("./src/services/settings.service").seedDefaults();
     await require("./src/services/contentCategory.service").prepareSchema();
-    await require("./src/services/materialRelations.service").prepareSchema();
 
     console.log("✅ Database synchronized");
 

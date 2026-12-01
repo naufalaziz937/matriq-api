@@ -1,9 +1,9 @@
 const { Op, QueryTypes } = require('sequelize');
 const { sequelize } = require('../config/database');
-const { StudyPlan, Material } = require('../models');
+const { StudyPlan } = require('../models');
 const { buildUserRoadmap } = require('./userRoadmap.service');
 
-const TYPES = new Set(['material', 'practice', 'review', 'tryout_recap', 'target', 'milestone', 'personal']);
+const TYPES = new Set(['practice', 'review', 'tryout_recap', 'target', 'milestone', 'personal']);
 const SUBTESTS = new Set(['PU', 'PPU', 'PBM', 'PK', 'LBI', 'LBE', 'PM']);
 const REMINDERS = new Set([0, 10, 30, 60, 1440]);
 const error = (message, status = 400) => Object.assign(new Error(message), { status });
@@ -26,13 +26,6 @@ async function validatePlan(input, userId, { source = 'manual' } = {}) {
   const computedEnd = end || (duration ? new Date(start.getTime() + duration * 60000) : null);
   const subtest = input.subtest ? String(input.subtest).toUpperCase() : null;
   if (subtest && !SUBTESTS.has(subtest)) throw error('Subtes tidak valid.');
-  const materialId = input.material_id == null || input.material_id === '' ? null : Number(input.material_id);
-  if (materialId != null && (!Number.isInteger(materialId) || materialId < 1)) throw error('Materi tidak valid.');
-  if (materialId != null) {
-    const material = await Material.findOne({ where: { id: materialId, status: 'active' } });
-    const [relation] = material && subtest ? await sequelize.query('SELECT 1 FROM material_subtests WHERE material_id=:materialId AND subtest=:subtest', { replacements: { materialId, subtest }, type: QueryTypes.SELECT }) : [material];
-    if (!material || (subtest && !relation)) throw error('Materi aktif tidak ditemukan untuk subtes tersebut.');
-  }
   const questions = input.target_questions == null || input.target_questions === '' ? null : Number(input.target_questions);
   if (questions != null && (!Number.isInteger(questions) || questions < 1 || questions > 10000)) throw error('Target soal harus 1–10000.');
   const repeatType = input.repeat_type || 'none';
@@ -46,7 +39,7 @@ async function validatePlan(input, userId, { source = 'manual' } = {}) {
   if (notes && notes.length > 4000) throw error('Catatan terlalu panjang.');
   const stage = input.roadmap_stage == null ? null : Number(input.roadmap_stage);
   if (stage != null && (!Number.isInteger(stage) || stage < 1 || stage > 5)) throw error('Tahap roadmap tidak valid.');
-  return { user_id: userId, title, type: input.type, subtest, material_id: materialId, target_questions: questions, notes, start_at: start, end_at: computedEnd, duration_minutes: duration ?? (end ? Math.round((end - start) / 60000) : null), status: 'pending', repeat_type: repeatType, repeat_until: repeatUntil, reminder_minutes: reminder, source, roadmap_stage: stage, completed_at: null };
+  return { user_id: userId, title, type: input.type, subtest, target_questions: questions, notes, start_at: start, end_at: computedEnd, duration_minutes: duration ?? (end ? Math.round((end - start) / 60000) : null), status: 'pending', repeat_type: repeatType, repeat_until: repeatUntil, reminder_minutes: reminder, source, roadmap_stage: stage, completed_at: null };
 }
 
 async function createPlans(input, userId) {
@@ -86,7 +79,6 @@ async function recommendations(userId) {
   if (!roadmap) throw error('User tidak ditemukan.', 404);
   const focus = roadmap.subtests.find(row => row.code === roadmap.daily_recommendation?.subtest_code);
   return { focus_subtest: focus?.code || null, focus_name: focus?.name || null, reason: roadmap.daily_recommendation?.reason || null, description: roadmap.daily_recommendation?.description || null, roadmap_stage: roadmap.current_stage, suggestions: focus ? [
-    ...(focus.topics_total > focus.topics_completed ? [{ type: 'material', title: `Lanjutkan materi ${focus.name}`, duration_minutes: 45, subtest: focus.code }] : []),
     { type: 'practice', title: `Latihan soal ${focus.name}`, target_questions: 20, duration_minutes: 45, subtest: focus.code },
     ...(focus.accuracy != null && focus.accuracy < 80 ? [{ type: 'review', title: `Review kesalahan ${focus.name}`, duration_minutes: 30, subtest: focus.code }] : []),
   ] : [], milestones: roadmap.milestones, target: roadmap.target, snbt_year: roadmap.snbt_year, streak_days: await studyStreak(userId) };
@@ -127,7 +119,7 @@ async function generatePreview(userId, input) {
   const slots = validateAvailability(input.availability);
   const recommendation = await recommendations(userId);
   const existing = await listPlans(userId, weekStart, addDays(weekStart, 6));
-  const templates = recommendation.suggestions.length ? recommendation.suggestions : [{ type: 'material', title: 'Sesi belajar mandiri', duration_minutes: 45, subtest: null }];
+  const templates = recommendation.suggestions.length ? recommendation.suggestions : [{ type: 'practice', title: 'Sesi latihan soal', target_questions: 20, duration_minutes: 45, subtest: null }];
   const plans = [];
   for (const [index, slot] of slots.entries()) {
     const date = addDays(weekStart, slot.dayIndex);

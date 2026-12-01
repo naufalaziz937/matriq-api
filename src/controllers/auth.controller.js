@@ -13,7 +13,6 @@ const {
 
 const register = async (req, res) => {
   try {
-    if (await getSettingValue('maintenance_mode',false)) return res.status(503).json({success:false,code:'MAINTENANCE_MODE',message:await getSettingValue('maintenance_message','MatrIQ sedang dalam pemeliharaan.')});
     if (!(await getSettingValue('registration_enabled',true))) return res.status(403).json({success:false,message:'Registrasi publik sedang dinonaktifkan.'});
     const {
       nama,

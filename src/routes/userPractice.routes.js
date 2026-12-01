@@ -2,10 +2,16 @@ const router = require('express').Router();
 const auth = require('../middlewares/auth.middleware');
 const allowRoles = require('../middlewares/role.middleware');
 const controller = require('../controllers/userPractice.controller');
+const practiceEnabled = require('../middlewares/featureEnabled.middleware')('practice_enabled');
 router.use(auth, allowRoles(2));
+router.use((req,res,next) => {
+  if (/^\/session\/[^/]+(?:\/(?:answer|complete|result))?\/?$/.test(req.path)) return next();
+  return practiceEnabled(req,res,next);
+});
 router.get('/', controller.overview);
-router.get('/subtests/:code/materials', controller.materials);
-router.get('/materials/:materialId/levels', controller.levels);
+router.get('/analytics', controller.analytics);
+router.get('/subtests/:code/categories', controller.categories);
+router.get('/availability', controller.counts);
 router.post('/session', controller.start);
 router.get('/session/:sessionId', controller.session);
 router.post('/session/:sessionId/answer', controller.answer);

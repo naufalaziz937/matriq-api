@@ -64,10 +64,14 @@ exports.overview = endpoint(async req => {
     COUNT(*) FILTER (WHERE is_activate)::int activated_users FROM selected_users`, c.values);
   const [activity] = await run(`${c.recaps} SELECT COUNT(DISTINCT user_id)::int active_users,
     COUNT(*)::int total_tryout_recaps,ROUND(AVG(total_score),1) average_score FROM selected_recaps`, c.values);
+  const [practice] = await run(`${c.users} SELECT COUNT(*)::int total_practice_sessions,
+    COUNT(DISTINCT ps.user_id)::int practice_students, COALESCE(SUM(ps.correct_count + ps.wrong_count), 0)::int practice_answers
+    FROM practice_sessions ps JOIN selected_users su ON su.user_id=ps.user_id
+    WHERE ps.status='completed' AND ps.completed_at BETWEEN :from AND :to`, c.values);
   const [previous] = await run(`${c.users} SELECT COUNT(*)::int previous_new_users FROM selected_users
     WHERE created_at >= :from::timestamptz - (:to::timestamptz - :from::timestamptz) AND created_at < :from`, c.values);
   const growth = previous.previous_new_users ? Math.round((users.new_users - previous.previous_new_users) / previous.previous_new_users * 1000) / 10 : null;
-  return { ...users, ...activity, new_users_change_percent: growth,
+  return { ...users, ...activity, ...practice, new_users_change_percent: growth,
     total_study_activity: null, average_accuracy: null,
     active_definition: 'User unik yang mencatat rekap tryout eksternal selama periode.',
     unavailable: emptyStudy.reason };

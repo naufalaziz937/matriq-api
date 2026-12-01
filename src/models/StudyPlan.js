@@ -7,7 +7,6 @@ module.exports = sequelize.define('StudyPlan', {
   title: { type: DataTypes.STRING(200), allowNull: false },
   type: { type: DataTypes.ENUM('material', 'practice', 'review', 'tryout_recap', 'target', 'milestone', 'personal'), allowNull: false },
   subtest: { type: DataTypes.ENUM('PU', 'PPU', 'PBM', 'PK', 'LBI', 'LBE', 'PM'), allowNull: true },
-  material_id: { type: DataTypes.INTEGER, allowNull: true },
   target_questions: { type: DataTypes.INTEGER, allowNull: true },
   notes: { type: DataTypes.TEXT, allowNull: true },
   start_at: { type: DataTypes.DATE, allowNull: false },

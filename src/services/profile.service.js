@@ -1,6 +1,6 @@
 const { Op, QueryTypes } = require('sequelize');
 const { sequelize } = require('../config/database');
-const { User, UserProfile, UserTarget, TutorProfile, Provinsi, KotaKab, Prodi, KampusPtn, Question, Material, ReportExport } = require('../models');
+const { User, UserProfile, UserTarget, TutorProfile, Provinsi, KotaKab, Prodi, KampusPtn, Question, ReportExport } = require('../models');
 const { buildUserRoadmap } = require('./userRoadmap.service');
 const { analytics } = require('./userAnalytics.service');
 
@@ -31,19 +31,16 @@ async function resolveTarget(target) {
 
 async function getStudentSummary(userId) {
   const [roadmap, report] = await Promise.all([buildUserRoadmap(userId), analytics(userId, { range: 'all' })]);
-  return { completed_materials: roadmap?.study_summary?.completed_materials || 0, questions_attempted: report?.practice?.questions_attempted || 0, practice_accuracy: report?.practice?.accuracy ?? null, best_tryout_score: roadmap?.tryout?.best_score ?? null, study_streak: report?.overview?.streak_days || 0, roadmap_stage: roadmap?.current_stage || 1 };
+  return { practiced_categories: roadmap?.study_summary?.practiced_categories || 0, questions_attempted: report?.practice?.questions_attempted || 0, practice_accuracy: report?.practice?.accuracy ?? null, best_tryout_score: roadmap?.tryout?.best_score ?? null, study_streak: report?.overview?.streak_days || 0, roadmap_stage: roadmap?.current_stage || 1 };
 }
 async function getTutorSummary(userId) {
-  const [questions, materials, answers, topMaterial, topSubtest, recentQuestions, recentMaterials] = await Promise.all([
+  const [questions, answers, topSubtest, recentQuestions] = await Promise.all([
     Question.findAll({ where: { created_by_id: userId }, attributes: [[sequelize.fn('COUNT', sequelize.col('id')), 'total'], [sequelize.literal("COUNT(*) FILTER (WHERE status = 'active')"), 'active'], [sequelize.literal("COUNT(*) FILTER (WHERE status = 'review')"), 'review'], [sequelize.literal("COUNT(*) FILTER (WHERE status = 'rejected')"), 'rejected']], raw: true }),
-    Material.findAll({ where: { created_by_id: userId }, attributes: [[sequelize.fn('COUNT', sequelize.col('id')), 'total'], [sequelize.literal("COUNT(*) FILTER (WHERE status = 'active')"), 'active'], [sequelize.literal("COUNT(*) FILTER (WHERE status = 'draft')"), 'draft']], raw: true }),
     sequelize.query('SELECT COUNT(*)::int AS attempts, ROUND(AVG(CASE WHEN pa.is_correct THEN 100.0 ELSE 0 END),1) AS accuracy FROM practice_answers pa JOIN questions q ON q.id=pa.question_id WHERE q.created_by_id=$userId AND pa.is_correct IS NOT NULL', { bind: { userId }, type: QueryTypes.SELECT }),
-    sequelize.query('SELECT m.title, COUNT(ump.progress_id)::int AS views FROM materials m JOIN user_material_progress ump ON ump.material_id=m.id WHERE m.created_by_id=$userId GROUP BY m.id,m.title ORDER BY views DESC,m.id ASC LIMIT 1', { bind: { userId }, type: QueryTypes.SELECT }),
     sequelize.query('SELECT subtest::text AS code,COUNT(*)::int AS total FROM questions WHERE created_by_id=$userId GROUP BY subtest ORDER BY total DESC,code ASC LIMIT 1', { bind: { userId }, type: QueryTypes.SELECT }),
     Question.findAll({ where: { created_by_id: userId }, attributes: ['id','question','status','created_at'], order: [['created_at','DESC']], limit: 3 }),
-    Material.findAll({ where: { created_by_id: userId }, attributes: ['id','title','status','created_at'], order: [['created_at','DESC']], limit: 3 }),
   ]);
-  return { summary: { total_questions: Number(questions[0]?.total || 0), active_questions: Number(questions[0]?.active || 0), review_questions: Number(questions[0]?.review || 0), rejected_questions: Number(questions[0]?.rejected || 0), total_materials: Number(materials[0]?.total || 0), active_materials: Number(materials[0]?.active || 0), pending_materials: Number(materials[0]?.draft || 0) }, performance: { question_attempts: answers[0]?.attempts || 0, average_accuracy: answers[0]?.accuracy == null ? null : Number(answers[0].accuracy), most_read_material: topMaterial[0] || null, top_subtest: topSubtest[0] || null }, recent_content: [...recentQuestions.map(item => ({ type: 'question', id: item.id, title: item.question.slice(0, 80), status: item.status, created_at: item.created_at })), ...recentMaterials.map(item => ({ type: 'material', id: item.id, title: item.title, status: item.status, created_at: item.created_at }))].sort((a,b) => new Date(b.created_at) - new Date(a.created_at)).slice(0,5) };
+  return { summary: { total_questions: Number(questions[0]?.total || 0), active_questions: Number(questions[0]?.active || 0), review_questions: Number(questions[0]?.review || 0), rejected_questions: Number(questions[0]?.rejected || 0) }, performance: { question_attempts: answers[0]?.attempts || 0, average_accuracy: answers[0]?.accuracy == null ? null : Number(answers[0].accuracy), top_subtest: topSubtest[0] || null }, recent_content: recentQuestions.map(item => ({ type: 'question', id: item.id, title: item.question.slice(0, 80), status: item.status, created_at: item.created_at })) };
 }
 async function getAdminSummary(userId) {
   const [questionsCreated, contentReviewed, reportsExported] = await Promise.all([Question.count({ where: { created_by_id: userId } }), Question.count({ where: { reviewed_by_id: userId } }), ReportExport.count({ where: { admin_id: userId } })]);

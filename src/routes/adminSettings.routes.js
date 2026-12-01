@@ -6,6 +6,7 @@ const cloudinary=require('../config/cloudinary');
 const service=require('../services/settings.service');
 const pkg=require('../../package.json');
 router.use(auth,allowRoles(1));
+router.post('/branding/:kind', require('../controllers/brandingUpload.controller').handler);
 const fail=(res,error)=>{if(!error.status) console.error('SETTINGS ERROR:',error);res.status(error.status||500).json({success:false,message:error.status?error.message:'Gagal memproses pengaturan.'});};
 router.get('/system-status',async(req,res)=>{
   let database='disconnected';
