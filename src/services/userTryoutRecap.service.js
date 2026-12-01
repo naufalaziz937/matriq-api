@@ -22,6 +22,12 @@ async function prepareSchema() {
   await sequelize.query('CREATE INDEX IF NOT EXISTS idx_tryout_recap_platform ON tryout_recap(platform)');
 }
 
+function validDate(value) {
+  return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) &&
+    Number.isFinite(Date.parse(value + 'T00:00:00Z')) &&
+    new Date(value + 'T00:00:00Z').toISOString().slice(0, 10) === value;
+}
+
 function validate(body) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw bad('Data rekap tidak valid.');
   const value = {};
@@ -32,7 +38,7 @@ function validate(body) {
   if (!value.platform || value.platform.length > 100) throw bad('Platform wajib diisi (maksimal 100 karakter).');
   if (value.tryout_name?.length > 150) throw bad('Nama tryout maksimal 150 karakter.');
   if (value.notes?.length > 5000) throw bad('Catatan maksimal 5000 karakter.');
-  if (typeof value.recap_at !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value.recap_at) || !Number.isFinite(Date.parse(`${value.recap_at}T00:00:00Z`)) || new Date(`${value.recap_at}T00:00:00Z`).toISOString().slice(0, 10) !== value.recap_at) throw bad('Tanggal tryout tidak valid.');
+  if (!validDate(value.recap_at)) throw bad('Tanggal tryout tidak valid.');
   for (const key of [...SUBTESTS, 'total_score']) {
     if (key !== 'total_score' && (value[key] === '' || value[key] == null)) { value[key] = null; continue; }
     if (value[key] === '' || value[key] == null || !Number.isFinite(Number(value[key])) || Number(value[key]) < 0 || Number(value[key]) > 1000) throw bad(`Skor ${key.toUpperCase()} harus 0–1000.`);
@@ -90,13 +96,31 @@ async function overview(userId) {
 }
 
 async function history(userId, query = {}) {
-  const page = Math.max(1, Number.parseInt(query.page, 10) || 1);
-  const limit = Math.min(100, Math.max(1, Number.parseInt(query.limit, 10) || 10));
+  const optional = key => {
+    const value = query[key];
+    if (value == null) return '';
+    if (typeof value !== 'string') throw bad(`Filter ${key} tidak valid.`);
+    return value.trim();
+  };
+  const integer = (key, fallback, maximum) => {
+    const value = optional(key);
+    if (!value) return fallback;
+    if (!/^\d+$/.test(value) || Number(value) < 1 || Number(value) > maximum) throw bad(`Filter ${key} tidak valid.`);
+    return Number(value);
+  };
+  const page = integer('page', 1, Math.floor(2147483647 / 100));
+  const limit = integer('limit', 10, 100);
+  const sort = optional('sort') || 'newest';
+  const platform = optional('platform');
+  const from = optional('date_from'), to = optional('date_to');
+  if (!['newest','oldest'].includes(sort)) throw bad('Urutan rekap tidak valid.');
+  if (platform.length > 100) throw bad('Platform maksimal 100 karakter.');
+  if ((from && !validDate(from)) || (to && !validDate(to)) || (from && to && from > to)) throw bad('Rentang tanggal rekap tidak valid.');
   const where = { user_id: userId };
-  if (query.platform) where.platform = String(query.platform).slice(0, 100);
-  for (const key of ['date_from', 'date_to']) if (query[key] && (!/^\d{4}-\d{2}-\d{2}$/.test(query[key]) || !Number.isFinite(Date.parse(`${query[key]}T00:00:00Z`)) || new Date(`${query[key]}T00:00:00Z`).toISOString().slice(0, 10) !== query[key])) throw bad(`Filter ${key} tidak valid.`);
-  if (query.date_from || query.date_to) where.recap_at = { ...(query.date_from ? { [Op.gte]: new Date(`${query.date_from}T00:00:00Z`) } : {}), ...(query.date_to ? { [Op.lt]: new Date(Date.parse(`${query.date_to}T00:00:00Z`) + 86400000) } : {}) };
-  const { rows, count } = await TryoutRecap.findAndCountAll({ where, order: [['recap_at', query.sort === 'oldest' ? 'ASC' : 'DESC'], ['recap_id', query.sort === 'oldest' ? 'ASC' : 'DESC']], limit, offset: (page - 1) * limit });
+  if (platform) where.platform = platform;
+  if (from || to) where.recap_at = { ...(from ? { [Op.gte]: new Date(from + 'T00:00:00Z') } : {}), ...(to ? { [Op.lt]: new Date(Date.parse(to + 'T00:00:00Z') + 86400000) } : {}) };
+  const direction = sort === 'oldest' ? 'ASC' : 'DESC';
+  const { rows, count } = await TryoutRecap.findAndCountAll({ where, order: [['recap_at', direction], ['recap_id', direction]], limit, offset: (page - 1) * limit });
   const recaps = rows.map(serialized);
   if (recaps.length) {
     const ids = recaps.map(row => row.recap_id);
@@ -108,8 +132,8 @@ async function history(userId, query = {}) {
           AND (prior.recap_at, prior.recap_id) < (current.recap_at, current.recap_id)
         ORDER BY prior.recap_at DESC, prior.recap_id DESC LIMIT 1
       ) previous ON true
-      WHERE current.user_id = $userId AND current.recap_id IN (:ids)`,
-    { bind: { userId }, replacements: { ids }, type: QueryTypes.SELECT });
+      WHERE current.user_id = $userId AND current.recap_id = ANY($ids::integer[])`,
+    { bind: { userId, ids }, type: QueryTypes.SELECT });
     const deltaById = new Map(deltas.map(row => [Number(row.recap_id), row.delta == null ? null : round(Number(row.delta))]));
     for (const row of recaps) row.delta = deltaById.get(row.recap_id) ?? null;
   }

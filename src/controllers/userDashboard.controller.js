@@ -1,3 +1,5 @@
+const { QueryTypes } = require('sequelize');
+const { sequelize } = require('../config/database');
 const {User,UserProfile}=require('../models');
 const {getSettingValue}=require('../services/settings.service');
 const query=(sql,userId)=>sequelize.query(sql,{bind:{userId},type:QueryTypes.SELECT});
